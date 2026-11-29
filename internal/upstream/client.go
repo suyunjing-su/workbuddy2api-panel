@@ -106,7 +106,10 @@ func (k ErrKind) String() string {
 type Error struct {
 	Kind   ErrKind
 	Status int
-	Msg    string
+	// Code 上游业务信封里的 code（"code":11353 之类）。目前只有 embeddings 链路填 ——
+	// 面板日志要能分清「输入过大(11353)」和「坏音频(15053)」，而诊断只记码不记正文。
+	Code int
+	Msg  string
 	// RetryAfter 上游明示的等待时长（Retry-After 秒 / retry-after-ms /
 	// x-ratelimit-reset 头解析，见 ParseRetryAfter）。零值 = 上游未明示，
 	// 冷却时长回落调用方计算值。挂载点选在 Error 信封：Kind 决定「罚不罚」，
@@ -826,6 +829,14 @@ func Classify(status int, body string) ErrKind {
 	// （2026-11-20 实测：裸 PCM 不带容器头必现）。同一个文件换号也是同一句，归请求级；
 	// 落 ErrServer 会为一段坏音频轮转全池并给健康号各记一笔连败。
 	if codeMarker(lower, "15053") {
+		return ErrBadParams
+	}
+	// 11353「TEI 嵌入后端 413（输入过大）」：上游把它套在 HTTP 500 外壳里当服务端错误。
+	// 触发条件由**请求内容**决定（同一 body 换任何账号都是同一句），归请求级；落
+	// ErrServer 会为一条超大 input 轮转全池并给健康号各记一笔连败 —— issue #290 实测
+	// 15 个坏请求熔断 11 个号 30 分钟。只认带 [413] 的形态：不带 413 的 11353 是 TEI
+	// 自身故障，仍按 5xx 处理（换号也是同一堵墙，但至少别把它当成请求的问题）。
+	if codeMarker(lower, "11353") && strings.Contains(lower, "[413]") {
 		return ErrBadParams
 	}
 	if status == http.StatusNotFound {
@@ -2078,10 +2089,10 @@ func (c *Client) FetchModels(a *auth.Auth) ([]ModelInfo, error) {
 	}
 	if v3.err != nil {
 		// /v3 失败降级：不拖累企业端点结果（降级仅企业端点 + warn）。
-		log.Printf("WARN: [upstream] fetch models: v3/config probe failed (degraded to enterprise endpoint): %v", v3.err)
+		degradedWarnOnce("fetch-models/v3", "WARN: [upstream] fetch models: v3/config probe failed (degraded to enterprise endpoint): %v", v3.err)
 	}
 	if enterprise.err != nil {
-		log.Printf("WARN: [upstream] fetch models: enterprise endpoint failed (v3/config only): %v", enterprise.err)
+		degradedWarnOnce("fetch-models/enterprise", "WARN: [upstream] fetch models: enterprise endpoint failed (v3/config only): %v", enterprise.err)
 	}
 	out := mergeModelInfos(v3.infos, enterprise.infos)
 	if len(out) == 0 {
@@ -2614,6 +2625,18 @@ func (c *Client) StoreModelMaxOutForTest(realm string, maxOut map[string]int64) 
 	c.storeModelMaxOut(realm, infos)
 }
 
+// StoreModelRatesForTest 跨包测试钩子：直接写入某域的模型倍率快照（真实路径由
+// storeModelRates 在目录刷新时写入）。用于断言「用量/成本记账的倍率维度跟着实际
+// 出站模型走」这类跨包口径；仅测试引用，字符串原样保存不规范化。
+func (c *Client) StoreModelRatesForTest(realm string, rates map[string]string) {
+	c.effortsMu.Lock()
+	defer c.effortsMu.Unlock()
+	if c.modelRates == nil {
+		c.modelRates = make(map[string]map[string]string)
+	}
+	c.modelRates[realmKey(realm)] = rates
+}
+
 // modelMaxOutSnapshot 返回输出上限快照副本；nil 表示未知（不补默认，行为同旧路径）。
 func (c *Client) modelMaxOutSnapshot(realm string) map[string]int64 {
 	c.effortsMu.RLock()
@@ -2637,6 +2660,25 @@ func (c *Client) ModelRate(realm, model string) string {
 	c.effortsMu.RLock()
 	defer c.effortsMu.RUnlock()
 	return c.modelRates[realmKey(realm)][model]
+}
+
+// ModelRatesSnapshot 返回指定域模型倍率快照副本；空表示未知/尚未刷新过目录。
+// 供只读聚合端点一次取整张倍率表（ModelRate 是单模型查询，逐个取要反复拿锁）。
+func (c *Client) ModelRatesSnapshot(realm string) map[string]string {
+	if c == nil {
+		return nil
+	}
+	c.effortsMu.RLock()
+	defer c.effortsMu.RUnlock()
+	bucket := c.modelRates[realmKey(realm)]
+	if len(bucket) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(bucket))
+	for k, v := range bucket {
+		cp[k] = v
+	}
+	return cp
 }
 
 // GlobalEffortSnapshot 导出 global 域 effort 能力缓存（探测下发 ∪ 静态兜底合并后的桶），
