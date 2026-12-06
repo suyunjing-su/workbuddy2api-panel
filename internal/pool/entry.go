@@ -89,6 +89,9 @@ type Status struct {
 	// 所以真实值必须保留；但 /status 的 credits 语义是「当前可用量」，禁用号必须报 0
 	// —— 否则面板顶部的积分总计会把死钱算进可用额度。两者都要，故分开。
 	CreditsRaw int64 `json:"credits_raw,omitempty"`
+	// LatencyEWMA 账号级首字节耗时指数加权平均（毫秒，0 = 尚无样本）。
+	// 只为可观测：选号降权用的是内部值，这里透出便于验证「慢号是否真被压下去」。
+	LatencyEWMA int64 `json:"latency_ewma,omitempty"`
 	// ReserveBlocked 是否因「保留积分」停牌（余额已知且 <= 阈值）：账号仍在池中、
 	// 照常跑定时任务，只是不接单。阈值 0 / 余额未知 → false。
 	ReserveBlocked bool `json:"reserve_blocked,omitempty"`
@@ -103,6 +106,14 @@ type Status struct {
 	// AccessExpires access token 到期时刻（零值 = 未知）。RenewDead 时它就是断服时刻，
 	// 面板据此倒计时——「还剩 15 天且救不回来」与「还剩 15 天且能自动续」是两种决策。
 	AccessExpires time.Time `json:"access_expires,omitempty"`
+	// AuthState 机器可读的认证状态，给监控/告警/面板共用，避免各处再解析 reason 文案：
+	//   ok           正常
+	//   renew_dead   RT 已被上游吊销，AT 仍有效（chat 可用，到期即断）
+	//   session_dead 已出现 401/12153 但未到禁用阈值（待重登，仍可能被调度）
+	//   reauth       已因登录态失效被禁用，需人工重新登录
+	//   restricted   上游封禁/风控（11140、unusual activity、违规文书），重登无用
+	//   disabled     其它原因被禁用（人工/未知）
+	AuthState string `json:"auth_state"`
 	// CreditsExpiring / CreditsEarliestExpiry / CreditsEarliestRemaining 描述当前积分中
 	// 的到期压力。CreditsExpiring 是配置窗口内的剩余积分；后两者是全部未来到期批次中
 	// 最早的一批及其剩余量，供 WorkDaddy 同口径的“最早到期优先”路由使用。
@@ -295,6 +306,7 @@ type entry struct {
 	// 从规则本体展开的运行态集合，读时无需再查规则表。
 	ruleIDs      []string
 	ruleDeny     map[string]struct{}
+	ruleDenyLow  map[string]int64 // 带积分线的黑名单：model → 积分线（低于它才拦）
 	ruleAllow    map[string]struct{}
 	ruleHasAllow bool
 	// disabledAt 禁用时刻（零值 = 未禁用）。与 reason 配对：运维需要知道
@@ -306,6 +318,21 @@ type entry struct {
 	// 账号 lastUsed 完全相等，基于 wall-clock 的 LRU/防惊群判定失效。
 	// usedSeq 提供严格全序，与时间精度无关。运行态，不持久化。
 	usedSeq uint64
+	// latencyEWMA / hasLatency 账号级 TTFB（首字节等待）指数加权移动平均，运行态不持久化。
+	//
+	// 为什么需要（20261127 实测）：选号此前完全不看延迟 —— 实测两个号 82%/59% 的请求
+	// 首字节 >4s（均值 8.6s / 6.6s），却因为余额项权重高而拿到最多流量；而两个
+	// 0% 慢的号只分到零星请求。整体 tok/s 被慢号拖到 34。
+	//
+	// 为什么用 EWMA 而不是「累计平均」：weightOfScaled 里删掉的「成功率 ×3」因子
+	// 正是死在这个坑上（errTotal 终身累计 ⇒ 早期出错的号被永久压权、永不恢复）。
+	// EWMA 只记近期表现，账号变快后权重会自己爬回来。alpha=0.3 时约 10 个样本
+	// 就把旧值权重压到 3% 以下。
+	//
+	// 仅流式请求喂入：非流式的"TTFB"实为全部生成耗时，与首字节渲染不同量纲，
+	// 混进来会污染信号。
+	latencyEWMA float64 // 毫秒；hasLatency=false 时无意义
+	hasLatency  bool
 	// breakerUntil / fails / retryCount 为熔断器运行态（不持久化）。
 	// fails 是唯一的"连续失败"计数器：任何错误喂入，达到 breakerThreshold 触发熔断（指数退避），
 	// 跨入口累计，成功/熔断/统一复活时清零（保留 retryCount 驱动退避指数）。
