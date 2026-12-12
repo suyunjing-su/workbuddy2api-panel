@@ -24,6 +24,12 @@
   --ink: #f1f5f9;
   --ink-2: #94a3b8;
   --ink-3: #64748b;
+  /* 余额趋势的账号身份色板（8 槽，槽 0 复用 --accent）。色相与对比度口径见
+     app.js 的 BH_COLORS 注释——那里是判据，这里只管两套主题各给一份值。
+     两套缺一不可：var() 引用未定义变量会静默回落，六条曲线会画成同一个颜色，
+     控制台连报错都没有（issue #347）。 */
+  --bh-1: #f0e070; --bh-2: #a7fa70; --bh-3: #70fa93; --bh-4: #70e1fa;
+  --bh-5: #9a8cf5; --bh-6: #ee70fa; --bh-7: #fa7097;
   --accent: #60a5fa;
   --accent-ink: #081226;
   --accent-soft: rgba(96, 165, 250, .14);
@@ -53,6 +59,9 @@
   --ink: #0f172a;
   --ink-2: #475569;
   --ink-3: #64748b;
+  /* 同 :root，浅底用 700 系压明度，否则黄绿系在白底上对比度不够。 */
+  --bh-1: #7d7900; --bh-2: #368700; --bh-3: #008a23; --bh-4: #00819e;
+  --bh-5: #1600bf; --bh-6: #af00bf; --bh-7: #bf0036;
   --accent: #2563eb;
   --accent-ink: #ffffff;
   --accent-soft: rgba(37, 99, 235, .095);
@@ -425,6 +434,13 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .box > header .note { color: var(--ink-3); font-size: 12px; }
 .box > header select, .box > header input { width: auto; }
 .box .pad { padding: 18px; }
+
+/* 客户端接入页：片段用等宽预格式块，横向滚动不折行（折行会让 JSON 看着像坏了）。 */
+.ac-pre {
+  font: 12.5px/1.6 var(--mono); background: var(--surface-2); border: 1px solid var(--line-soft);
+  border-radius: var(--radius); padding: 12px 14px; overflow: auto; white-space: pre;
+  max-height: 320px; user-select: text;
+}
 
 /* ── 账号表 ───────────────────────────────────────────────────────── */
 .tbl-wrap { overflow-x: auto; }
@@ -1258,6 +1274,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       <li><a href="#logs" data-view="logs">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="12" height="12" rx="2.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/></svg>
         运行日志</a></li>
+      <li><a href="#agents" data-view="agents">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="4.6" r="2.1"/><path d="M3.8 13.4c0-2.2 1.9-3.6 4.2-3.6s4.2 1.4 4.2 3.6"/></svg>
+        客户端接入</a></li>
       <li><a href="#config" data-view="config">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.9M8 12.5v1.9M1.6 8h1.9M12.5 8h1.9M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>
         配置</a></li>
@@ -1407,13 +1426,17 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <!-- 分组筛选（issue #159）：账号的分组标签是服务端字段，这里只做筛选；
                组内批量按钮平时隐藏，选了某一组才出现——避免「以为在操作整池」。 -->
           <select id="accGroupFilter" class="xs" aria-label="按分组筛选"><option value="">全部分组</option></select>
+          <!-- 鉴权状态筛选（issue #338）：取值是服务端 auth_state 枚举，与 /healthz 的
+               reauth_required 同一判据——「6 个待重登」得能一键筛出是哪 6 个。 -->
+          <select id="accStateFilter" class="xs" aria-label="按鉴权状态筛选"><option value="">全部状态</option></select>
           <span id="accGroupActions" hidden>
             <button class="xs" type="button" data-gact="checkin">组内签到</button>
             <button class="xs" type="button" data-gact="pause">组内暂停选号</button>
             <button class="xs" type="button" data-gact="resume">组内恢复选号</button>
           </span>
-          <button class="xs" id="btnRemarks" title="批量编辑账号备注（本机）与分组（服务端）">备注 / 分组</button>
+          <button class="xs" id="btnRemarks" title="批量编辑账号备注与分组（都存服务端 state.json，跨浏览器保留）">备注 / 分组</button>
           <button class="xs" id="btnAccExport" title="导出全部账号凭证（JSON，含 token，可直接导入另一个实例；不含暂停/禁用/分组这类运行态）">导出账号</button>
+          <button class="xs" id="btnAccStateCsv" title="导出当前筛选视图的账号状态清单（CSV，不含任何 token；派活/对账/发群里用）">导出状态清单</button>
           <button class="xs" id="btnCheckinAll">全部签到</button>
           <button class="xs" id="btnTravelAll">旅行巡检</button>
           <button class="xs" id="btnActivityAll">活跃上报</button>
@@ -1881,6 +1904,22 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           </table>
         </div>
       </div>
+      <div class="box" id="mrlEventBox">
+        <header>
+          <h3>最近限流事件 <span class="hint">真实上游 6004 / 429 与本地 429 的触发快照；token/积分是触发时窗口累计（上游=单号，本地=池），不是本次失败请求的消耗</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="mrlEventNote"></span>
+        </header>
+        <div class="tbl-wrap">
+          <table class="acc">
+            <thead><tr>
+              <th>时间</th><th>域</th><th>模型</th><th>账号</th><th>来源</th><th class="num">次数</th>
+              <th class="num">触发时 token</th><th class="num">触发时积分</th><th>重置 / 原因</th><th>建议配额</th>
+            </tr></thead>
+            <tbody id="mrlEventBody"></tbody>
+          </table>
+        </div>
+      </div>
       <div class="hint" id="mrlFoot"></div>
     </section>
     <!-- <<< modellimits-view -->
@@ -1896,7 +1935,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <div class="hint" style="margin-bottom:8px">
             不等 429 才知情：按周期为每条「账号 × 模型」配额线发一个最小请求，
             撞到额度上限就把该模型记为冷却。默认关闭（这是真计费请求）。
-            周期与开关在「配置」页的 <code>pool.quota_scan_*</code>。
+            开关、周期与每轮条数在「配置」页的「<b>主动额度扫描</b>」块里改。
           </div>
           <div class="stats auto" id="qsStats"></div>
         </div>
@@ -1915,6 +1954,29 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           </table>
         </div>
       </div>
+    </section>
+
+    <section class="view" id="view-agents" hidden>
+      <div class="box">
+        <header><h3>选择客户端</h3><span class="grow"></span>
+          <span class="note" id="acNote" role="status"></span>
+        </header>
+        <div class="pad">
+          <div class="inline">
+            <label class="fld" style="min-width:210px"><span class="lb">客户端</span>
+              <select id="acClient" aria-label="客户端"></select></label>
+            <label class="fld" style="min-width:280px"><span class="lb">网关地址</span>
+              <input id="acBase" placeholder="留空 = 按当前访问地址推导"></label>
+            <label class="fld" style="min-width:190px"><span class="lb">默认模型</span>
+              <input id="acModel" placeholder="可留空"></label>
+            <button type="button" id="btnAcGen">生成</button>
+          </div>
+          <div class="hint" style="margin-top:10px">
+            只生成「路径 + 片段」，不写盘：面板常跑在远端或容器里，碰不到你浏览器所在机器的配置文件。
+          </div>
+        </div>
+      </div>
+      <div id="acOut"></div>
     </section>
 
     <section class="view" id="view-config" hidden>
@@ -1943,6 +2005,16 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <label class="fld"><span class="lb">面板自动刷新间隔（秒）</span>
               <input name="poll_interval_sec" type="number" placeholder="0">
               <span class="hint">0 = 缺省 5 秒；负数 = 关闭自动刷新（仅手动更新）。页面切到后台时自动暂停。</span></label>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>风控连坐暂停</h3><span class="grow"></span><span class="note" id="restrictNote" role="status"></span></header>
+          <div class="pad">
+            <div class="inline">
+              <button type="button" id="btnRestrictRelease">立即解除暂停</button>
+              <span class="hint">11140 连坐暂停期间本域的 chat 请求直接 503；确认这一波已经过去再点此恢复派发。连坐计数与退避倍数会一并归零（下次触发重新从 30 秒起）。</span>
+            </div>
           </div>
         </div>
 
@@ -2112,6 +2184,17 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
                 <input name="breaker_threshold" type="number" min="1" placeholder="3"></label>
             </div>
             <div class="grid3">
+              <label class="fld"><span class="lb">账号出站最小间隔</span>
+                <input name="min_dispatch_interval" placeholder="0">
+                <span class="hint">同一账号两次出站至少相隔这么久；0 = 关闭（默认）</span></label>
+              <label class="fld"><span class="lb">出站间隔抖动</span>
+                <input name="min_dispatch_jitter" placeholder="0">
+                <span class="hint">在间隔上再随机加 0–N，避免固定节拍被识别为脚本</span></label>
+              <label class="fld"><span class="lb">出站排队上限</span>
+                <input name="dispatch_max_wait" placeholder="2s">
+                <span class="hint">单次最多排队这么久，超了直接出站；0 = 不限</span></label>
+            </div>
+            <div class="grid3">
               <label class="fld"><span class="lb">软限流冷却基数</span>
                 <input name="soft_rate" placeholder="600s"></label>
               <label class="fld"><span class="lb">软冷却退避上限</span>
@@ -2158,9 +2241,40 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <label class="fld"><span class="lb">保留积分</span>
                 <input name="reserve_credits" type="number" min="0" placeholder="10">
                 <span class="hint">余额低于该值的账号停止接单（0 = 关闭，缺省 10）</span></label>
+              <label class="fld"><span class="lb">保留积分软线</span>
+                <input name="reserve_credits_soft" type="number" min="0" placeholder="0">
+                <span class="hint">余额跌破此值只停<b>新会话</b>，已绑定的会话继续烧到「保留积分」才换号（0 = 关闭）。上游缓存按账号算，临界点换号等于整段前缀重算</span></label>
             </div>
             <div class="switch"><span class="lb">快过期积分优先</span>
               <input type="checkbox" name="prefer_expiring"></div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>主动额度扫描</h3></header>
+          <div class="pad">
+            <div class="hint" style="margin-bottom:8px">
+              按周期为每条「账号 × 模型」配额线发一个最小请求，撞到额度上限就把该模型记为冷却，
+              不必等真实请求撞 429 才发现。这是<b>真计费请求</b>，默认关闭。<br>
+              每轮条数与周期改完立即生效；<b>开关与模型白名单改完要重启进程</b>（面板会提示）。
+            </div>
+            <div class="switch"><span class="lb">启用额度扫描</span>
+              <input type="checkbox" name="quota_scan_enabled">
+              <span class="hint"><b>改动后重启生效</b></span></div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">扫描周期（分钟）</span>
+                <input name="quota_scan_interval_minutes" type="number" min="30" max="10080" placeholder="360">
+                <span class="hint">合法 30~10080；默认 360（6 小时），比额度重置更密没有收益</span></label>
+              <label class="fld"><span class="lb">每轮最多扫几条</span>
+                <input name="quota_scan_batch" type="number" min="1" placeholder="4">
+                <span class="hint">串行 + 间隔发送，别和真实请求抢上游</span></label>
+              <label class="fld"><span class="lb">连续失败几次推周期</span>
+                <input name="quota_scan_max_fails" type="number" min="1" placeholder="3">
+                <span class="hint">连续失败达此次数后不再短退避，直接等下一周期</span></label>
+            </div>
+            <label class="fld"><span class="lb">模型白名单</span>
+              <input name="quota_scan_models" placeholder="留空 = 用每个账号近期实测过的模型">
+              <span class="hint">逗号分隔。留空时只扫每个账号近期真实用过、且未过期的模型；改动需重启</span></label>
           </div>
         </div>
 
@@ -2203,6 +2317,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
                 </select>
                 <span class="hint">不带 cn:/global: 前缀的请求走哪个域（issue #320）；只对对话主路径生效，目录里没有该模型的域不会被选中，保存即热生效</span></label>
             </div>
+            <div class="switch"><span class="lb">用量报表归并模型别名</span>
+              <input type="checkbox" name="models_merge_aliases_in_usage"></div>
+            <div class="hint">开启后用量页与模型窗口额度按上面的「模型映射」把客户端名并到真实模型，同一个上游模型不再因为调用名不同分成多行；只改报表口径，不动路由，保存即热生效。</div>
 
             <div class="hr"></div>
             <div class="grid2">
@@ -2618,19 +2735,20 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   </div>
 </div>
 
-<!-- 账号备注（只写本机 localStorage）与分组（服务端 state.json）；账号池与用量两个视图同步显示 -->
+<!-- 账号备注与分组（都存服务端 state.json）；账号池与用量两个视图同步显示 -->
 <div class="veil" id="remarkVeil">
   <div class="dlg" style="width:760px">
     <header>
       <h3>账号备注与分组</h3>
-      <div class="hint">备注只存在本机浏览器（localStorage: wb2api.remarks.v1），不写回后端；账号池与用量页会同时显示「备注 + 原昵称」。留空即清除该账号备注。<br>
-        分组写回服务端（state.json），用于账号池按组筛选与组内批量操作；只提交改动过的行。分组不参与选号 / 计费 / 鉴权。</div>
+      <div class="hint">备注与分组都存服务端（state.json），换浏览器 / 清缓存都保留；账号池与用量页会同时显示「备注 + 原昵称」。留空即清除该账号的备注或分组。<br>
+        分组用于账号池按组筛选与组内批量操作。两者都不参与选号 / 计费 / 鉴权；只提交改动过的行。<br>
+        旧版本机备注（localStorage: wb2api.remarks.v1）如有残留，可在下方逐条上传到服务端。</div>
     </header>
     <div class="body">
       <div class="rm-list" id="remarkBody"></div>
     </div>
     <footer>
-      <button class="danger" id="btnRemarkClear">清空全部</button>
+      <button class="danger" id="btnRemarkClear" title="清空服务端全部账号的备注（不含分组），会先列出受影响账号">清空全部备注</button>
       <span class="grow"></span>
       <button id="btnRemarkClose">关闭</button>
       <button class="primary" id="btnRemarkSave">保存</button>
